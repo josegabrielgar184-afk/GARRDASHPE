@@ -83,21 +83,23 @@ export function getInterstitialAdId(): string {
 
 function isProductionEnv(): boolean {
   try {
+    if (process.env.NODE_ENV === 'production') return true;
     const Capacitor = (typeof window !== 'undefined' ? (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor : undefined);
     const isNative = Capacitor?.isNativePlatform?.() ?? false;
     return isNative && !localStorage.getItem('garrdash_dev_mode');
   } catch { return false; }
 }
 
+// Secretos de offerwall ELIMINADOS del cliente: la firma/validacion vive en
+// las edge functions ayet-callback / bitlabs-callback (secretos en el servidor).
+// Solo se conservan identificadores publicos necesarios para la UI.
 export const AYET_STUDIOS_CONFIG = {
   apiKey: 'a07d2e3f-7b1c-4e2d-9f6a-8b5c3d2e1f0a',
-  secret: '92825296fad7e0d6c7d25d69c1af3b9e',
   offerwallUrl: 'https://www.ayetstudios.com/offers?apiKey=a07d2e3f-7b1c-4e2d-9f6a-8b5c3d2e1f0a',
 };
 
 export const BITLABS_CONFIG = {
   integrationToken: '6d280d69-7c5e-4c8a-aab0-d84c1abe9526',
-  secret: 'jXWzcobXqHkQvj3rDMCfUBlXlg4fAvfS',
 };
 
 export const URL_OFFERWALL_REAL = '';

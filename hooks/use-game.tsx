@@ -1138,6 +1138,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
 
   const addPlayTime = useCallback((ms: number) => {
     playTimeBufferRef.current += ms;
+    try { localStorage.setItem('garrdash_playtime_buffer', String(playTimeBufferRef.current)); } catch {}
     if (playTimeSyncTimerRef.current) clearTimeout(playTimeSyncTimerRef.current);
     playTimeSyncTimerRef.current = setTimeout(async () => {
       const user = auth.currentUser;
@@ -1154,7 +1155,11 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       try {
         const userDocRef = doc(db, 'usuarios', user.uid);
         await updateDoc(userDocRef, { tiempo_jugado_min: increment(addMs / 60000) });
-      } catch {}
+        // Buffer limpiado SOLO tras escritura exitosa en Firestore
+        try { localStorage.removeItem('garrdash_playtime_buffer'); } catch {}
+      } catch {
+        playTimeBufferRef.current += addMs;
+      }
     }, 120000);
   }, []);
 
@@ -1162,15 +1167,28 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     if (playTimeSyncTimerRef.current) clearTimeout(playTimeSyncTimerRef.current);
     const user = auth.currentUser;
     if (!user || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
-    const addMs = playTimeBufferRef.current;
+    // Recupera buffer persistido de sesiones anteriores ademas del actual
+    let addMs = playTimeBufferRef.current;
+    try {
+      const stored = parseInt(localStorage.getItem('garrdash_playtime_buffer') ?? '0', 10);
+      if (!isNaN(stored) && stored > 0) addMs += stored;
+    } catch {}
     if (addMs <= 0) return;
     playTimeBufferRef.current = 0;
     try {
       const userDocRef = doc(db, 'usuarios', user.uid);
-      updateDoc(userDocRef, { tiempo_jugado_min: increment(addMs / 60000) }).catch(() => {});
-      // Check creator referral qualification after play time flush
-      if (checkAndQualifyRefRef.current) checkAndQualifyRefRef.current();
-    } catch {}
+      updateDoc(userDocRef, { tiempo_jugado_min: increment(addMs / 60000) })
+        .then(() => {
+          try { localStorage.removeItem('garrdash_playtime_buffer'); } catch {}
+          if (checkAndQualifyRefRef.current) checkAndQualifyRefRef.current();
+        })
+        .catch(() => {
+          // Si falla la escritura, conserva el tiempo pendiente en localStorage
+          try { localStorage.setItem('garrdash_playtime_buffer', String(addMs)); } catch {}
+        });
+    } catch {
+      try { localStorage.setItem('garrdash_playtime_buffer', String(addMs)); } catch {}
+    }
   }, []);
 
   const toggleMute = useCallback(() => {
@@ -1494,43 +1512,59 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     try {
       const user = auth.currentUser;
       if (!user) return { ok: false, error: 'Debes iniciar sesion.' };
-      if (!spendCoins(MIN_CLAIM_COINS, 'canje')) return { ok: false, error: 'No se pudieron descontar las monedas.' };
+      const userRef = doc(db, 'usuarios', user.uid);
+      const newReqRef = doc(collection(db, 'canjes'));
+      const now = Date.now();
+
+      // Transaccion atomica: valida saldo/llaves, descuenta y crea el canje (todo o nada)
+      await runTransaction(db, async (tx) => {
+        const userDoc = await tx.get(userRef);
+        if (!userDoc.exists()) throw new Error('Usuario no encontrado');
+        const userData = userDoc.data();
+        const currentCoins = userData.coins ?? 0;
+        const currentKeys = userData.campaignKeys ?? 0;
+        if (currentCoins < MIN_CLAIM_COINS) throw new Error('Monedas insuficientes.');
+        if (currentKeys < DIAMOND_CLAIM_KEYS_REQUIRED) throw new Error('Llaves insuficientes.');
+        tx.update(userRef, {
+          coins: currentCoins - MIN_CLAIM_COINS,
+          coins_spent_canje: increment(MIN_CLAIM_COINS),
+          campaignKeys: Math.max(0, currentKeys - DIAMOND_CLAIM_KEYS_REQUIRED),
+          lastActive: serverTimestamp(),
+        });
+        tx.set(newReqRef, {
+          id: newReqRef.id,
+          userId: user.uid,
+          userName: nickname.trim(),
+          gameId: 'free_fire',
+          selectedReward: 'Recarga de Diamantes',
+          coinCost: MIN_CLAIM_COINS,
+          keyCost: DIAMOND_CLAIM_KEYS_REQUIRED,
+          estimatedUsdValue: 1.0,
+          status: 'pending_review',
+          createdAt: now,
+          queuePosition: 0,
+          playerID: playerID.trim(),
+          nickname: nickname.trim(),
+          correctionDeadline: null,
+          approvedAt: null,
+          rejectedAt: null,
+          rejectReason: '',
+          type: 'diamond_exchange',
+        });
+      });
+
+      setCoins((prev) => Math.max(0, prev - MIN_CLAIM_COINS));
       setCampaignProgress((prev) => {
-        const next = { ...prev, keys: prev.keys - DIAMOND_CLAIM_KEYS_REQUIRED, diamondsClaimed: true };
+        const next = { ...prev, keys: Math.max(0, prev.keys - DIAMOND_CLAIM_KEYS_REQUIRED), diamondsClaimed: true };
         saveData({ campaignProgress: next });
         return next;
       });
-      const newReqRef = doc(collection(db, 'canjes'));
-      await setDoc(newReqRef, {
-        id: newReqRef.id,
-        userId: user.uid,
-        userName: nickname.trim(),
-        gameId: 'free_fire',
-        selectedReward: 'Recarga de Diamantes',
-        coinCost: MIN_CLAIM_COINS,
-        keyCost: DIAMOND_CLAIM_KEYS_REQUIRED,
-        estimatedUsdValue: 1.0,
-        status: 'pending_review',
-        createdAt: Date.now(),
-        queuePosition: 0,
-        playerID: playerID.trim(),
-        nickname: nickname.trim(),
-        correctionDeadline: null,
-        approvedAt: null,
-        rejectedAt: null,
-        rejectReason: '',
-        type: 'diamond_exchange',
-      });
-      await updateDoc(doc(db, 'usuarios', user.uid), {
-        campaignKeys: Math.max(0, campaignProgress.keys - DIAMOND_CLAIM_KEYS_REQUIRED),
-        lastActive: serverTimestamp(),
-      }).catch(() => {});
       return { ok: true };
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Error al procesar';
       return { ok: false, error: msg };
     }
-  }, [canExchangeDiamonds, spendCoins, campaignProgress.keys]);
+  }, [canExchangeDiamonds]);
 
   const buyTower = useCallback((tower: keyof TowerLevel, cost: number): boolean => {
     if (!spendCoins(cost, 'shop')) return false;
@@ -2275,11 +2309,19 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: 'Ya tienes un canje pendiente. Espera a que se procese.' };
       }
 
-      const pendingSnap = await getDocs(query(
-        collection(db, 'canjes'),
-        where('status', 'in', ['pending_review', 'waiting_correction'])
-      ));
-      const queuePosition = pendingSnap.size + 1;
+      // Posicion en cola con conteo del servidor (evita descargar toda la coleccion)
+      let queuePosition = 1;
+      try {
+        const coll = query(
+          collection(db, 'canjes'),
+          where('status', 'in', ['pending_review', 'waiting_correction'])
+        );
+        const countSnap = await getCountFromServer(coll);
+        queuePosition = countSnap.data().count + 1;
+      } catch {
+        // Fallback seguro si falla el conteo: posicion 0 (el panel la reordena por createdAt)
+        queuePosition = 0;
+      }
 
       const newCanjeRef = doc(collection(db, 'canjes'));
       const userRef = doc(db, 'usuarios', user.uid);
@@ -2356,7 +2398,6 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/json',
-                  'Authorization': `key=913250323167`,
                 },
                 body: JSON.stringify({
                   to: fcmToken,
@@ -2500,7 +2541,6 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
                   method: 'POST',
                   headers: {
                     'Content-Type': 'application/json',
-                    'Authorization': `key=913250323167`,
                   },
                   body: JSON.stringify({
                     to: fcmToken,
@@ -2620,7 +2660,6 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/json',
-                  'Authorization': `key=913250323167`,
                 },
                 body: JSON.stringify({
                   to: fcmToken,

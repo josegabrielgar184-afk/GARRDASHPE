@@ -2,6 +2,10 @@
 
 import { ADMOB_CONFIG } from '@/lib/config';
 
+// El modo dev SOLO existe fuera de produccion: en produccion garrdash_dev_mode
+// se ignora siempre y se sirve configuracion real.
+const DEV_MODE_ALLOWED = process.env.NODE_ENV !== 'production';
+
 // Google official test ad IDs - these do NOT count as invalid traffic
 const TEST_IDS = {
   appId: 'ca-app-pub-3940256099942544~3347511713',
@@ -34,15 +38,16 @@ export function shouldSkipAd(key: string): boolean {
 let devMode = false;
 
 export function setDevMode(enabled: boolean): void {
-  devMode = enabled;
+  devMode = DEV_MODE_ALLOWED && enabled;
   try {
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && DEV_MODE_ALLOWED) {
       localStorage.setItem('garrdash_dev_mode', enabled ? 'true' : 'false');
     }
   } catch {}
 }
 
 export function isDevMode(): boolean {
+  if (!DEV_MODE_ALLOWED) return false;
   if (devMode) return devMode;
   try {
     if (typeof window !== 'undefined') {

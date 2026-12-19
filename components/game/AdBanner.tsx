@@ -96,6 +96,7 @@ export function AdBanner() {
 
 function isProduction(): boolean {
   try {
+    if (process.env.NODE_ENV === 'production') return true;
     const Capacitor = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
     const isNative = Capacitor?.isNativePlatform?.() ?? false;
     return isNative && !localStorage.getItem('garrdash_dev_mode');

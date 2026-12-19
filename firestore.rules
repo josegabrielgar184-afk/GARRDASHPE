@@ -40,14 +40,36 @@ service cloud.firestore {
     }
 
     // --- usuarios collection ---
-    // Users can read any profile (rankings, search). Users can create/update
-    // their own doc but CANNOT change rol, vip, banned, vipExpiry, bannedDate.
+    // Users can read any profile (rankings, search) but only while authenticated.
+    // Users can create/update their own doc but CANNOT change rol, vip, banned,
+    // vipExpiry, bannedDate, bannedReason, nor immutable fields uid/createdAt.
+    // coins / campaignKeys: only integers, never negative, and no absurd jumps
+    // in a single write (delta caps below; increments are resolved to their
+    // final value in request.resource.data, so addCoins/spendCoins keep working).
     // Admins can update any user including privileged fields.
+    function coinWriteSafe() {
+      return !('coins' in request.resource.data)
+        || (request.resource.data.coins is number
+          && request.resource.data.coins >= 0
+          && (request.resource.data.coins - resource.data.get('coins', 0)) <= 1000000);
+    }
+
+    function keysWriteSafe() {
+      return !('campaignKeys' in request.resource.data)
+        || (request.resource.data.campaignKeys is number
+          && request.resource.data.campaignKeys >= 0
+          && (request.resource.data.campaignKeys - resource.data.get('campaignKeys', 0)) <= 100);
+    }
+
     match /usuarios/{uid} {
       allow read: if isSignedIn();
 
       allow create: if isOwner(uid)
-        && request.resource.data.rol == 'jugador';
+        && request.resource.data.rol == 'jugador'
+        && (!('coins' in request.resource.data)
+          || (request.resource.data.coins is number && request.resource.data.coins >= 0 && request.resource.data.coins <= 1000000))
+        && (!('campaignKeys' in request.resource.data)
+          || (request.resource.data.campaignKeys is number && request.resource.data.campaignKeys >= 0));
 
       allow update: if isAdmin()
         || (isOwner(uid)
@@ -55,7 +77,9 @@ service cloud.firestore {
           && request.resource.data.vip == resource.data.vip
           && request.resource.data.banned == resource.data.banned
           && !(request.resource.data.diff(resource.data)
-                .affectedKeys().hasAny(['rol', 'vip', 'vipExpiry', 'banned', 'bannedDate', 'bannedReason']))
+                .affectedKeys().hasAny(['rol', 'vip', 'vipExpiry', 'banned', 'bannedDate', 'bannedReason', 'uid', 'createdAt']))
+          && coinWriteSafe()
+          && keysWriteSafe()
         );
 
       allow delete: if false;
