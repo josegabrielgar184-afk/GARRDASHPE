@@ -6,7 +6,7 @@ import { MuteButton } from '@/components/game/MuteButton';
 import { SuggestionButton, SuggestionModal } from '@/components/game/SuggestionModal';
 import { RewardAdModal } from '@/components/game/RewardAdModal';
 import { ADMOB_CONFIG, getRewardedAdId } from '@/lib/config';
-import { ArrowLeft, Calendar, Crown, Video, Sparkles } from 'lucide-react';
+import { ArrowLeft, Calendar, Crown, Video, Sparkles, ChevronDown } from 'lucide-react';
 import { OfflineBanner } from '@/components/game/OfflineBanner';
 import { playCoin, playPickup, initAudio, playExplosion } from '@/lib/audio';
 import { hapticPattern } from '@/lib/engine2d';
@@ -34,6 +34,20 @@ const PROB_HIGH = 0.002;       // 0.2% de probabilidad para los premios gordos (
 const PROB_MEDIUM = 0.10;      // 10% para premios medianos
 const PROB_CONSOLATION = 0.898; // 89.8% para los de consolación
 
+// Probabilidades reales derivadas de selectPrize(): primero se sortea el nivel
+// (alto/mediano/consolación) y luego sale uniforme entre los premios de ese nivel.
+const ODDS_BY_TIER = [
+  { label: '500 Monedas', chance: (PROB_HIGH / 2) * 100 },
+  { label: '200 Monedas', chance: (PROB_HIGH / 2) * 100 },
+  { label: '30 Monedas', chance: (PROB_MEDIUM / 4) * 100 },
+  { label: '25 Monedas', chance: (PROB_MEDIUM / 4) * 100 },
+  { label: '20 Monedas', chance: (PROB_MEDIUM / 4 + PROB_CONSOLATION / 6) * 100 },
+  { label: '15 Monedas', chance: (PROB_CONSOLATION / 6) * 100 },
+  { label: '10 Monedas', chance: (PROB_MEDIUM / 4 + (PROB_CONSOLATION / 6) * 2) * 100 },
+  { label: '5 Monedas', chance: (PROB_CONSOLATION / 6) * 100 },
+];
+const ODDS_TOTAL = ODDS_BY_TIER.reduce((s, o) => s + o.chance, 0);
+
 export function RouletteScreen() {
   const { addCoins, setScreen, vip, userRole, getFreeSpinsRemaining, recordRouletteSpin } = useGame();
   const [showSuggestion, setShowSuggestion] = useState(false);
@@ -45,6 +59,7 @@ export function RouletteScreen() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [confetti, setConfetti] = useState<ConfettiPiece[]>([]);
   const [adSpins, setAdSpins] = useState(0);
+  const [showOdds, setShowOdds] = useState(false);
   const rotationRef = useRef(0);
   const confettiIdRef = useRef(0);
   const renderGlow = getPerformanceTier() === 'high';
@@ -189,6 +204,32 @@ export function RouletteScreen() {
               <span className="text-amber-400 text-xs font-bold uppercase tracking-wide">VIP: 3 giros gratis diarios</span>
             </div>
           )}
+
+          {/* Divulgación de probabilidades: visible antes de girar */}
+          <div className="w-full mb-4">
+            <button
+              onClick={() => setShowOdds((v) => !v)}
+              className="w-full flex items-center justify-between px-3 py-2 rounded-none bg-slate-900/90 border-l-4 border-amber-400 text-amber-400 font-bold text-xs uppercase tracking-wide"
+              style={{ clipPath: 'polygon(0 0, 100% 0, calc(100% - 8px) 100%, 0 100%)' }}
+            >
+              <span className="flex items-center gap-2"><Sparkles className="w-3.5 h-3.5" /> Ver probabilidades</span>
+              <ChevronDown className={`w-4 h-4 transition-transform ${showOdds ? 'rotate-180' : ''}`} />
+            </button>
+            {showOdds && (
+              <div className="rounded-none bg-slate-900/90 border-l-4 border-amber-400/60 p-3 animate-fade-in" style={{ clipPath: 'polygon(0 0, 100% 0, calc(100% - 8px) 100%, 0 100%)' }}>
+                <p className="text-white/50 text-[10px] uppercase tracking-wider mb-2">Probabilidad real de cada premio por giro</p>
+                <div className="space-y-1">
+                  {ODDS_BY_TIER.map((o) => (
+                    <div key={o.label} className="flex items-center justify-between text-xs">
+                      <span className="text-white/70">{o.label}</span>
+                      <span className="text-amber-400 font-bold">{o.chance.toFixed(2)}%</span>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-white/30 text-[10px] mt-2">Total: {ODDS_TOTAL.toFixed(2)}%</p>
+              </div>
+            )}
+          </div>
 
           {/* Wheel container */}
           <div className="relative w-72 h-72 mb-6">

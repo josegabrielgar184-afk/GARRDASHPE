@@ -349,11 +349,9 @@ interface GameState {
   adminCanjesPage: number;
   setAdminCanjesPage: (page: number) => void;
   adminUserStats: AdminStats;
-  refreshAdminStats: () => Promise<void>;
+  refreshAdminStats: (force?: boolean) => Promise<void>;
   searchUsers: (query: string) => Promise<void>;
   userSearchResults: AdminUserInfo[];
-  loadMoreUsers: () => Promise<void>;
-  hasMoreUsers: boolean;
   clearUserSearch: () => void;
   isDeviceBanned: boolean;
   checkDeviceBan: () => Promise<void>;
@@ -411,7 +409,7 @@ interface GameState {
   exchangeNotification: string | null;
   dismissExchangeNotification: () => void;
   campaignLevelStats: CampaignLevelStat[];
-  refreshCampaignLevelStats: () => Promise<void>;
+  refreshCampaignLevelStats: (force?: boolean) => Promise<void>;
   addCampaignKeyFromAd: () => void;
   logOperatorAction: (action: string, details?: string) => Promise<void>;
   operatorLogs: OperatorLogEntry[];
@@ -546,6 +544,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   const [showReturnReward, setShowReturnReward] = useState(false);
   const [exchangeNotification, setExchangeNotification] = useState<string | null>(null);
   const [campaignLevelStats, setCampaignLevelStats] = useState<CampaignLevelStat[]>([]);
+  const campaignLevelStatsCacheRef = useRef<{ at: number } | null>(null);
   const [spaceRanking, setSpaceRanking] = useState<RankEntry[]>(EMPTY_RANKING);
   const [zombieRanking, setZombieRanking] = useState<RankEntry[]>(EMPTY_RANKING);
   const [weeklyRanking, setWeeklyRanking] = useState<RankEntry[]>([]);
@@ -575,7 +574,6 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     totalExchanges: 0,
   });
   const [userSearchResults, setUserSearchResults] = useState<AdminUserInfo[]>([]);
-  const [hasMoreUsers, setHasMoreUsers] = useState(false);
   const userSearchCursorRef = useRef<number>(0);
   const userSearchQueryRef = useRef<string>('');
   const [isDeviceBanned, setIsDeviceBanned] = useState(false);
@@ -1346,6 +1344,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
   }, [lastRouletteDate, rouletteSpinsToday]);
 
   const addSuggestion = useCallback((text: string) => {
+    // Nota: usa la coleccion 'suggestions', distinta de 'sugerencias' (sendSuggestion,
+    // que es la que lee el admin). No unificar sin revisar reglas y panel admin.
     const entry = { id: Date.now(), text, date: new Date().toISOString() };
     setSuggestions((prev) => {
       const next = [...prev, entry];
@@ -1639,7 +1639,10 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     } catch { return; }
   }, [loggedIn]);
 
-  const refreshCampaignLevelStats = useCallback(async () => {
+  const refreshCampaignLevelStats = useCallback(async (force = false) => {
+    // Cache TTL 5 min: la pestaña de niveles se abre/cierra seguido y la consulta
+    // descarga hasta 100 documentos de 'usuarios' cada vez.
+    if (!force && campaignLevelStatsCacheRef.current && Date.now() - campaignLevelStatsCacheRef.current.at < 5 * 60 * 1000) return;
     try {
       const snap = await getDocs(query(collection(db, 'usuarios'), limit(100)));
       const counts: Record<number, number> = {};
@@ -1652,14 +1655,17 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         .map(([lvl, count]) => ({ level: parseInt(lvl, 10), activePlayers: count }))
         .sort((a, b) => a.level - b.level);
       setCampaignLevelStats(stats);
+      campaignLevelStatsCacheRef.current = { at: Date.now() };
     } catch {}
   }, []);
 
   const refreshRanking = useCallback(async () => {
+    const spaceEntries: RankEntry[] = [];
+    const zombieEntries: RankEntry[] = [];
     try {
+      setGlobalQueryError(null);
       const spaceQ = query(collection(db, 'usuarios'), orderBy('puntos_espacio', 'desc'), limit(RANKING_PAGE_SIZE));
       const spaceSnap = await getDocs(spaceQ);
-      const spaceEntries: RankEntry[] = [];
       spaceSnap.forEach((d) => {
         const data = d.data();
         spaceEntries.push({ name: data.nombre || data.email?.split('@')[0] || 'Jugador', score: data.puntos_espacio ?? 0, uid: d.id });
@@ -1668,13 +1674,24 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
 
       const zombieQ = query(collection(db, 'usuarios'), orderBy('puntos_zombies', 'desc'), limit(RANKING_PAGE_SIZE));
       const zombieSnap = await getDocs(zombieQ);
-      const zombieEntries: RankEntry[] = [];
       zombieSnap.forEach((d) => {
         const data = d.data();
         zombieEntries.push({ name: data.nombre || data.email?.split('@')[0] || 'Jugador', score: data.puntos_zombies ?? 0, uid: d.id });
       });
       setZombieRanking(fillWithBots(zombieEntries, 'zombie'));
-    } catch {}
+      setGlobalQueryError(null);
+    } catch (err) {
+      const code = (err as { code?: string }).code ?? '';
+      let msg = err instanceof Error ? err.message : String(err);
+      if (code === 'failed-precondition') {
+        msg = 'Falta indice en Firestore para puntos_espacio. Crea el indice desde la consola de Firebase.';
+      } else if (code === 'permission-denied') {
+        msg = 'Permiso denegado: las reglas de Firestore bloquean la lectura de usuarios.';
+      }
+      setGlobalQueryError(msg);
+      if (spaceEntries.length === 0) setSpaceRanking(fillWithBots([], 'space'));
+      if (zombieEntries.length === 0) setZombieRanking(fillWithBots([], 'zombie'));
+    }
   }, []);
 
   const refreshWeeklyRanking = useCallback(async () => {
@@ -1707,68 +1724,40 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     return entries.slice(0, 15);
   }, []);
 
+  // Lectura acotada y bajo demanda (plan Spark): el ranking se recarga al abrir la
+  // pestana o con el boton de refresco; sin listener permanente sobre 'usuarios'.
   useEffect(() => {
-    const unsubs: Array<() => void> = [];
-    try {
-      const spaceQ = query(collection(db, 'usuarios'), orderBy('puntos_espacio', 'desc'), limit(RANKING_PAGE_SIZE));
-      unsubs.push(onSnapshot(spaceQ, (snap) => {
-        setGlobalQueryError(null);
-        const entries: RankEntry[] = [];
-        snap.forEach((d) => {
-          const data = d.data();
-          entries.push({ name: data.nombre || data.email?.split('@')[0] || 'Jugador', score: data.puntos_espacio ?? 0, uid: d.id });
-        });
-        setSpaceRanking(fillWithBots(entries, 'space'));
-      }, (err) => {
-        const code = (err as { code?: string }).code ?? '';
-        let msg = err instanceof Error ? err.message : String(err);
-        if (code === 'failed-precondition') {
-          msg = 'Falta indice en Firestore para puntos_espacio. Crea el indice desde la consola de Firebase.';
-        } else if (code === 'permission-denied') {
-          msg = 'Permiso denegado: las reglas de Firestore bloquean la lectura de usuarios.';
-        }
-        setGlobalQueryError(msg);
-        setSpaceRanking(fillWithBots([], 'space'));
-      }));
-
-      const zombieQ = query(collection(db, 'usuarios'), orderBy('puntos_zombies', 'desc'), limit(RANKING_PAGE_SIZE));
-      unsubs.push(onSnapshot(zombieQ, (snap) => {
-        const entries: RankEntry[] = [];
-        snap.forEach((d) => {
-          const data = d.data();
-          entries.push({ name: data.nombre || data.email?.split('@')[0] || 'Jugador', score: data.puntos_zombies ?? 0, uid: d.id });
-        });
-        setZombieRanking(fillWithBots(entries, 'zombie'));
-      }, () => setZombieRanking(fillWithBots([], 'zombie'))));
-
-      const survivalQ = query(collection(db, 'scores_survival'), orderBy('timeMs', 'desc'), limit(RANKING_PAGE_SIZE));
-      unsubs.push(onSnapshot(survivalQ, (snap) => {
+    const loadSurvival = async () => {
+      try {
+        const survivalQ = query(collection(db, 'scores_survival'), orderBy('timeMs', 'desc'), limit(RANKING_PAGE_SIZE));
+        const snap = await getDocs(survivalQ);
         const entries: RankEntry[] = [];
         snap.forEach((d) => {
           const data = d.data();
           entries.push({ name: data.name || 'Jugador', score: data.timeMs ?? 0, uid: data.uid });
         });
         setSurvivalRanking(entries.slice(0, 15));
-      }, () => setSurvivalRanking([])));
-
-      const weekStart = getStartOfWeek();
-      const weeklyQ = query(
-        collection(db, 'scores_weekly'),
-        where('weekStart', '==', weekStart),
-        orderBy('score', 'desc'),
-        limit(RANKING_PAGE_SIZE),
-      );
-      unsubs.push(onSnapshot(weeklyQ, (snap) => {
-        setWeeklyQueryError(null);
+      } catch { setSurvivalRanking([]); }
+    };
+    const loadWeekly = async () => {
+      try {
+        const weekStart = getStartOfWeek();
+        const weeklyQ = query(
+          collection(db, 'scores_weekly'),
+          where('weekStart', '==', weekStart),
+          orderBy('score', 'desc'),
+          limit(RANKING_PAGE_SIZE),
+        );
+        const snap = await getDocs(weeklyQ);
         const entries: RankEntry[] = [];
         snap.forEach((d) => {
           const data = d.data();
           if ((data.uid ?? '').startsWith('bot_')) return;
           entries.push({ name: data.name || 'Jugador', score: data.score ?? 0, uid: data.uid, level: data.level });
         });
+        setWeeklyQueryError(null);
         setWeeklyRanking(fillWithBots(entries, 'weekly'));
-      }, (err) => {
-        // No tragar el error: distinguir falta de indice, permisos y semana vacia.
+      } catch (err) {
         const code = (err as { code?: string }).code ?? '';
         let msg = err instanceof Error ? err.message : String(err);
         if (code === 'failed-precondition') {
@@ -1778,9 +1767,10 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         }
         setWeeklyQueryError(msg);
         setWeeklyRanking(fillWithBots([], 'weekly'));
-      }));
-    } catch {}
-    return () => unsubs.forEach((u) => u());
+      }
+    };
+    loadSurvival();
+    loadWeekly();
   }, []);
 
   useEffect(() => {
@@ -1831,7 +1821,6 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
           });
         });
         setAllUsersList(users);
-        setHasMoreUsers(snap.size === 50);
         userSearchCursorRef.current = 50;
       } catch {}
     };
@@ -2080,6 +2069,9 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     if (text.trim().length < 5) return { ok: false, error: 'La sugerencia debe tener al menos 5 caracteres.' };
     try {
       const user = auth.currentUser;
+      // Nota: aqui se escribe en 'sugerencias' (leida por el admin en economy-service),
+      // mientras addSuggestion usa 'suggestions'. Colecciones distintas a proposito:
+      // no unificar sin revisar las reglas de Firestore y el panel de sugerencias.
       await addDoc(collection(db, 'sugerencias'), {
         userId: user?.uid ?? 'anonymous',
         correo: user?.email ?? email ?? 'anonymous',
@@ -2807,9 +2799,23 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
 
   const fetchGlobalStatsRef = useRef<(() => Promise<void>) | null>(null);
 
-  const refreshAdminStats = useCallback(async () => {
-    if (fetchGlobalStatsRef.current) {
-      await fetchGlobalStatsRef.current();
+  // Cache TTL 5 min para stats globales (plan Spark): evita relanzar los conteos
+  // costosos en cada apertura del panel o tick de intervalo.
+  const ADMIN_STATS_TTL_MS = 5 * 60 * 1000;
+  const adminStatsCacheRef = useRef<{ at: number } | null>(null);
+  const adminStatsInflightRef = useRef(false);
+
+  const refreshAdminStats = useCallback(async (force = false) => {
+    if (adminStatsInflightRef.current) return;
+    if (!force && adminStatsCacheRef.current && Date.now() - adminStatsCacheRef.current.at < ADMIN_STATS_TTL_MS) return;
+    adminStatsInflightRef.current = true;
+    try {
+      if (fetchGlobalStatsRef.current) {
+        await fetchGlobalStatsRef.current();
+        adminStatsCacheRef.current = { at: Date.now() };
+      }
+    } finally {
+      adminStatsInflightRef.current = false;
     }
   }, []);
 
@@ -2894,7 +2900,8 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     };
     fetchGlobalStatsRef.current = fetchGlobalStats;
     fetchGlobalStats();
-    const interval = setInterval(fetchGlobalStats, 60000);
+    // Refresco automatico cada 10 min; el boton manual del panel fuerza fresco.
+    const interval = setInterval(() => { fetchGlobalStats(); }, 600000);
     return () => clearInterval(interval);
   }, [userRole]);
 
@@ -2904,7 +2911,6 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
       userSearchCursorRef.current = 0;
       if (!searchQuery.trim()) {
         setUserSearchResults([]);
-        setHasMoreUsers(false);
         return;
       }
       const lower = searchQuery.toLowerCase();
@@ -2970,68 +2976,14 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
         });
       }
       setUserSearchResults(results);
-      setHasMoreUsers(results.length === 15);
       userSearchCursorRef.current = 15;
     } catch {
       setUserSearchResults([]);
-      setHasMoreUsers(false);
     }
-  }, []);
-
-  const loadMoreUsers = useCallback(async () => {
-    try {
-      const cursor = userSearchCursorRef.current;
-      if (cursor === 0) return;
-      const snap = await getDocs(query(collection(db, 'usuarios'), orderBy('coins', 'desc'), limit(50 + cursor)));
-      const newUsers: Array<{
-        uid: string; nombre: string; email: string; coins: number;
-        puntos: number; vip: boolean; playerID: string; nickname: string;
-        tiempo_jugado_min: number; tiempo_app_min: number; createdAt: unknown;
-        lastActive: unknown; banned: boolean; currentRequest: string;
-        audit_start_coins: number | undefined;
-        coins_from_gameplay: number; coins_from_bonus: number; coins_from_referral: number;
-        coins_from_roulette: number; coins_from_ads: number; coins_from_suggestions: number;
-        coins_spent_canje: number; coins_spent_influencer: number; coins_spent_shop: number; coins_spent_keys: number;
-      }> = [];
-      snap.forEach((d) => {
-        const data = d.data();
-        newUsers.push({
-          uid: d.id,
-          nombre: data.nombre ?? data.email?.split('@')[0] ?? 'Jugador',
-          email: data.email ?? '',
-          coins: data.coins ?? 0,
-          puntos: (data.puntos_espacio ?? 0) + (data.puntos_zombies ?? 0) + (data.puntos_semanales ?? 0),
-          vip: data.vip ?? false,
-          playerID: data.playerID ?? '',
-          nickname: data.nickname ?? data.nombre ?? '',
-          tiempo_jugado_min: data.tiempo_jugado_min ?? 0,
-          tiempo_app_min: data.tiempo_app_min ?? 0,
-          createdAt: data.createdAt ?? null,
-          lastActive: data.lastActive ?? null,
-          banned: data.banned ?? false,
-          currentRequest: data.currentRequest ?? '',
-          audit_start_coins: data.audit_start_coins,
-          coins_from_gameplay: data.coins_from_gameplay ?? 0,
-          coins_from_bonus: data.coins_from_bonus ?? 0,
-          coins_from_referral: data.coins_from_referral ?? 0,
-          coins_from_roulette: data.coins_from_roulette ?? 0,
-          coins_from_ads: data.coins_from_ads ?? 0,
-          coins_from_suggestions: data.coins_from_suggestions ?? 0,
-          coins_spent_canje: data.coins_spent_canje ?? 0,
-          coins_spent_influencer: data.coins_spent_influencer ?? 0,
-          coins_spent_shop: data.coins_spent_shop ?? 0,
-          coins_spent_keys: data.coins_spent_keys ?? 0,
-        });
-      });
-      setAllUsersList(newUsers);
-      setHasMoreUsers(snap.size === 50 + cursor);
-      userSearchCursorRef.current = 50 + cursor;
-    } catch {}
   }, []);
 
   const clearUserSearch = useCallback(() => {
     setUserSearchResults([]);
-    setHasMoreUsers(false);
     userSearchQueryRef.current = '';
     userSearchCursorRef.current = 0;
   }, []);
@@ -4002,7 +3954,7 @@ export function GameProvider({ children }: { children: React.ReactNode }) {
     approvedCanjes, canjesPagination, setCanjesPage,
     adminCanjesList, adminApprovedList, refreshAdminCanjes, adminCanjesPage, setAdminCanjesPage,
     adminUserStats, refreshAdminStats,
-    searchUsers, userSearchResults, loadMoreUsers, hasMoreUsers, clearUserSearch,
+    searchUsers, userSearchResults, clearUserSearch,
     isDeviceBanned, checkDeviceBan, reportSuspiciousActivity,
     delegateWork, setDelegateWork,
     operatorTurn, startOperatorTurn, endOperatorTurn, operatorOnLunch,

@@ -5,7 +5,7 @@ import { useGame } from '@/hooks/use-game';
 import { MuteButton } from '@/components/game/MuteButton';
 import { CANJE_GAMES, CANJE_REWARDS, formatElapsed, formatCountdown, getDayLabel } from '@/lib/canjes';
 import type { CanjeGameId } from '@/lib/canjes';
-import { ArrowLeft, Coins, Key, Clock, AlertCircle, CheckCircle2, XCircle, Loader2, RefreshCw, ChevronDown, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Coins, Key, Clock, AlertCircle, CheckCircle2, XCircle, Loader2, RefreshCw, ChevronDown, ShieldCheck, Sparkles } from 'lucide-react';
 import { getPerformanceTier } from '@/lib/performance';
 
 export function CanjesScreen() {
@@ -196,6 +196,16 @@ export function CanjesScreen() {
         )}
 
         <div className="max-w-md mx-auto">
+          <div className="mb-5 rounded-none bg-slate-900/90 border-l-4 border-amber-400 p-4" style={{ clipPath: 'polygon(0 0, 100% 0, calc(100% - 10px) 100%, 0 100%)' }}>
+            <div className="flex items-center gap-2 mb-2">
+              <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+              <p className="text-amber-400 font-black text-sm uppercase tracking-wide">Evolución de GarrDash — Temporada de Fundadores</p>
+            </div>
+            <p className="text-white/70 text-xs leading-relaxed">
+              A finales de enero de 2027 actualizaremos la sección CANJES. Toda tu Munición y Llaves actuales se respetarán para desbloquear recompensas exclusivas dentro de la app, insignias especiales y beneficios de temporada. ¡Sigue sumando en los minijuegos y el ranking para asegurar tu lugar!
+            </p>
+          </div>
+
           <div className="grid grid-cols-2 gap-3 mb-5">
             <div className="rounded-xl bg-gradient-to-b from-[#1a1a28] to-[#0f1520] border border-amber-500/20 p-4 flex items-center gap-3 shadow-lg">
               <div className="w-10 h-10 rounded-lg bg-amber-500/15 flex items-center justify-center"><Coins className="w-5 h-5 text-amber-400" /></div>
